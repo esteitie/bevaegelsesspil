@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frys!</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#10294f;--yel:#ffd23f;--ice:#9ee8ff;--blue:#3ec5ff;--org:#ff8a1f;--pink:#ff4f9a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--ink);color:#fff;font-family:"Baloo 2",system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+video{display:none}
+#ui{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.card{pointer-events:auto;text-align:center;background:rgba(16,41,79,.92);border:6px solid var(--ice);border-radius:40px;padding:4vh 5vw;max-width:90vw;box-shadow:0 2vh 0 rgba(0,0,0,.25)}
+h1{font-size:clamp(56px,11vw,170px);line-height:1;margin:0 0 2vh;color:var(--ice);text-shadow:0 .6vh 0 #2b6fb5}
+p{font-size:clamp(22px,2.6vw,42px);line-height:1.25;margin:1vh 0}
+button{font:inherit;font-weight:800;font-size:clamp(26px,3.4vw,56px);color:var(--ink);background:var(--yel);border:0;border-radius:999px;padding:1.2vh 4vw;margin-top:3vh;cursor:pointer;box-shadow:0 .8vh 0 #c99a00}
+button:focus-visible{outline:6px solid var(--blue);outline-offset:6px}
+.small{font-size:clamp(16px,1.6vw,26px);opacity:.85}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted></video>
+<canvas id="c"></canvas>
+<div id="ui">
+  <div class="card" id="start">
+    <h1>Frys!</h1>
+    <p>Når musikken spiller, skal I <b style="color:var(--yel)">danse vildt</b>.</p>
+    <p>Når musikken stopper: <b style="color:var(--ice)">FRYS!</b> Stå helt stille som en isstatue.</p>
+    <p class="small">Stil jer 2 til 3 meter fra skærmen, så hele kroppen kan ses. To kan spille mod hinanden.</p>
+    <button id="go">Tænd kameraet</button>
+    <p class="small" id="msg"></p>
+  </div>
+</div>
+<script type="module">
+{
+const Q = new URLSearchParams(location.search);
+const LIB = Q.get('lib') || 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
+const MODEL = Q.get('model') || 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task';
+const ROUNDS = 8;
+const $ = id => document.getElementById(id);
+const cv = $('c'), g = cv.getContext('2d'), video = $('cam');
+const startCard = $('start'), msg = $('msg'), goBtn = $('go');
+let W = 0, H = 0, DPR = 1, S = 1;
+function resize(){DPR = Math.min(2, devicePixelRatio||1); W = innerWidth; H = innerHeight; S = Math.min(W,H)/900; cv.width = W*DPR; cv.height = H*DPR; g.setTransform(DPR,0,0,DPR,0,0)}
+addEventListener('resize', resize); resize();
+
+/* ---------- lyd og musik ---------- */
+let ac = null;
+function initAudio(){ if(!ac){ try{ ac = new (window.AudioContext||window.webkitAudioContext)() }catch(e){} } if(ac && ac.state === 'suspended') ac.resume() }
+function beep(f, d=0.12, type='sine', vol=0.25, slide=0){
+  if(!ac) return; const t = ac.currentTime, o = ac.createOscillator(), v = ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t); if(slide) o.frequency.exponentialRampToValueAtTime(f*slide, t+d);
+  v.gain.setValueAtTime(vol, t); v.gain.exponentialRampToValueAtTime(0.001, t+d);
+  o.connect(v).connect(ac.destination); o.start(t); o.stop(t+d+0.02);
+}
+const sTick = () => beep(880,.1,'square',.12);
+const sFreeze = () => { beep(1400,.5,'sine',.2,.3); beep(700,.5,'triangle',.15,.3) };
+const sOk = () => [784,988,1319].forEach((f,i)=>setTimeout(()=>beep(f,.12,'triangle',.13),i*70));
+const sOut = () => beep(300,.4,'sawtooth',.2,.4);
+// fire små melodier (egne), en ny hver gang musikken starter
+const SONGS = [
+  {bpm:124, mel:[72,0,76,0,79,0,76,0, 77,0,81,0,79,0,0,0, 76,0,79,0,84,0,79,0, 77,76,74,0,72,0,0,0], bass:[48,48,53,53,55,55,48,48]},
+  {bpm:136, mel:[67,67,69,0,71,0,74,0, 72,0,71,69,67,0,0,0, 69,69,71,0,72,0,76,0, 74,0,72,71,69,0,0,0], bass:[43,43,45,45,47,47,43,43]},
+  {bpm:116, mel:[76,0,0,74,72,0,74,0, 76,0,79,0,76,0,0,0, 81,0,0,79,76,0,74,0, 72,0,74,0,72,0,0,0], bass:[45,45,41,41,43,43,45,45]},
+  {bpm:144, mel:[79,0,77,0,76,0,74,0, 72,0,74,0,76,0,79,0, 81,0,79,0,77,0,76,0, 74,0,76,0,72,0,0,0], bass:[48,48,43,43,45,45,43,43]},
+];
+let noise = null, musicTimer = null, mStep = 0, mNext = 0, song = SONGS[0];
+const N = n => 440*Math.pow(2,(n-69)/12);
+function nbuf(){ if(noise) return noise; noise = ac.createBuffer(1, ac.sampleRate*.3, ac.sampleRate); const d = noise.getChannelData(0); for(let i=0;i<d.length;i++) d[i] = Math.random()*2-1; return noise }
+function tone(f,t,d,type,vol){ const o = ac.createOscillator(), v = ac.createGain(); o.type = type; o.frequency.value = f; v.gain.setValueAtTime(vol,t); v.gain.exponentialRampToValueAtTime(.001,t+d); o.connect(v).connect(ac.destination); o.start(t); o.stop(t+d+.02) }
+function kick(t){ const o = ac.createOscillator(), v = ac.createGain(); o.frequency.setValueAtTime(150,t); o.frequency.exponentialRampToValueAtTime(45,t+.15); v.gain.setValueAtTime(.5,t); v.gain.exponentialRampToValueAtTime(.001,t+.2); o.connect(v).connect(ac.destination); o.start(t); o.stop(t+.22) }
+function hiss(t,d,vol,hp){ const s = ac.createBufferSource(), f = ac.createBiquadFilter(), v = ac.createGain(); s.buffer = nbuf(); f.type = 'highpass'; f.frequency.value = hp; v.gain.setValueAtTime(vol,t); v.gain.exponentialRampToValueAtTime(.001,t+d); s.connect(f).connect(v).connect(ac.destination); s.start(t); s.stop(t+d+.02) }
+function sched(){
+  const e8 = 30/song.bpm;
+  while(mNext < ac.currentTime + .15){
+    const t = mNext, i = mStep % 32;
+    if(mStep % 4 === 0) kick(t);
+    if(mStep % 4 === 2) hiss(t,.14,.25,1500);
+    hiss(t,.04,.07,7000);
+    if(song.mel[i]) tone(N(song.mel[i]),t,e8*1.5,'square',.06);
+    if(mStep % 2 === 0) tone(N(song.bass[(mStep>>2)%8]),t,e8*1.8,'triangle',.22);
+    mStep++; mNext += e8;
+  }
+}
+function musicOn(){ if(!ac) return; song = SONGS[Math.floor(Math.random()*SONGS.length)]; mStep = 0; mNext = ac.currentTime + .05; clearInterval(musicTimer); musicTimer = setInterval(sched, 40); sched() }
+function musicOff(){ clearInterval(musicTimer); musicTimer = null }
+
+/* ---------- spillere ---------- */
+const COLORS = [{c:'#3ec5ff',name:'Blå'},{c:'#ff8a1f',name:'Orange'}];
+const players = [0,1].map(i => ({...COLORS[i], seen:false, score:0, prev:null, move:0, meter:0, shake:0, out:false, handsUp:false, pts:[]}));
+const KEY = [0,11,12,13,14,15,16,23,24,25,26,27,28];
+
+/* ---------- billeder (Higgsfield) ---------- */
+const BG = new Image(); BG.onload = () => BG.ok = true; BG.src = '../assets/bg-frys.jpg';
+function drawBG(){ if(!BG.ok) return false; const k = Math.max(W/BG.width, H/BG.height); g.drawImage(BG, (W - BG.width*k)/2, (H - BG.height*k)/2, BG.width*k, BG.height*k); return true }
+
+function mapPt(lm){
+  const vw = video.videoWidth||640, vh = video.videoHeight||480, s = Math.max(W/vw,H/vh), dw=vw*s, dh=vh*s;
+  return {x:(W-dw)/2 + (1-lm.x)*dw, y:(H-dh)/2 + lm.y*dh, v: lm.visibility ?? 1};
+}
+function drawVideo(tint){
+  const vw = video.videoWidth, vh = video.videoHeight; if(!vw) return;
+  const s = Math.max(W/vw,H/vh), dw=vw*s, dh=vh*s;
+  const hasBg = drawBG();
+  if(hasBg) g.globalAlpha = .5;
+  g.save(); g.translate(W,0); g.scale(-1,1); g.drawImage(video,(W-dw)/2,(H-dh)/2,dw,dh); g.restore();
+  g.globalAlpha = hasBg ? .5 : 1; g.fillStyle = tint; g.fillRect(0,0,W,H); g.globalAlpha = 1;
+}
+let landmarker = null, lastVT = -1, lastDet = 0, twoMode = false;
+async function setup(){
+  goBtn.disabled = true; msg.textContent = 'Starter kameraet…'; initAudio();
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:'user'},audio:false});
+    video.srcObject = stream; await video.play();
+  }catch(e){ msg.textContent = 'Kameraet kunne ikke tændes. Tillad kamera i browseren og prøv igen.'; goBtn.disabled = false; return }
+  msg.textContent = 'Henter kropssporing (kan tage lidt tid første gang)…';
+  try{
+    const {PoseLandmarker, FilesetResolver} = await import(LIB + '/vision_bundle.mjs');
+    const files = await FilesetResolver.forVisionTasks(LIB + '/wasm');
+    const opts = d => ({baseOptions:{modelAssetPath:MODEL, delegate:d}, runningMode:'VIDEO', numPoses:2, minPoseDetectionConfidence:.5, minTrackingConfidence:.5});
+    try{ landmarker = await PoseLandmarker.createFromOptions(files, opts('GPU')) }
+    catch(e){ landmarker = await PoseLandmarker.createFromOptions(files, opts('CPU')) }
+  }catch(e){ console.error(e); msg.textContent = 'Kropssporingen kunne ikke hentes. Tjek internettet og prøv igen.'; goBtn.disabled = false; return }
+  startCard.classList.add('hidden'); state = 'lobby';
+}
+goBtn.addEventListener('click', setup);
+
+function track(now){
+  if(!landmarker || video.readyState < 2 || video.currentTime === lastVT) return;
+  lastVT = video.currentTime;
+  const dt = Math.min(.2, Math.max(.01, (now - lastDet)/1000)); lastDet = now;
+  const res = landmarker.detectForVideo(video, now);
+  const poses = (res.landmarks||[]).filter(p => p[11].visibility > .4 || p[12].visibility > .4);
+  const withX = poses.map(p => ({p, x: mapPt({x:(p[11].x+p[12].x)/2, y:0}).x})).sort((a,b)=>a.x-b.x);
+  players.forEach(pl => pl.seen = false);
+  if(withX.length === 1) fill(players[twoMode && withX[0].x > W*.5 ? 1 : 0], withX[0].p, dt);
+  else withX.slice(0,2).forEach((o,i) => fill(players[i], o.p, dt));
+  players.forEach(pl => { if(!pl.seen){ pl.hist = []; pl.move = 0 } });
+}
+function fill(pl, p, dt){
+  pl.seen = true;
+  const pts = KEY.map(i => mapPt(p[i]));
+  const sh = {x:(pts[1].x+pts[2].x)/2, y:(pts[1].y+pts[2].y)/2}, hip = {x:(pts[7].x+pts[8].x)/2, y:(pts[7].y+pts[8].y)/2};
+  const T = Math.max(40, Math.hypot(hip.x-sh.x, hip.y-sh.y));
+  // bevægelse: hvor meget punkterne har flyttet sig de sidste ~0,25 sek, i torso-længder pr. sekund
+  // (et længere vindue gør, at kameraets små rystelser ikke tæller som bevægelse)
+  const tnow = performance.now()/1000;
+  pl.hist = (pl.hist || []).filter(h => tnow - h.t < 1); pl.hist.push({t:tnow, pts});
+  const old = pl.hist.find(h => tnow - h.t <= .35);
+  if(old && tnow - old.t > .15){
+    let sum = 0, n = 0;
+    pts.forEach((q,i) => { const o = old.pts[i]; if(q.v > .55 && o.v > .55){ sum += Math.hypot(q.x-o.x, q.y-o.y); n++ } });
+    const m = n ? sum/n/T/(tnow - old.t) : 0;
+    pl.move += (Math.min(8, m) - pl.move) * Math.min(1, dt*5);
+  }
+  pl.pts = pts; pl.T = T; pl.sh = sh;
+  pl.handsUp = pts[5].y < pts[0].y - T*.1 && pts[6].y < pts[0].y - T*.1 && pts[5].v > .3 && pts[6].v > .3;
+}
+
+/* ---------- spillets gang ---------- */
+const POSES = ['som en isstatue', 'på ét ben som en flamingo', 'med armene op som et træ', 'som et uhyggeligt monster', 'som en robot', 'som en superhelt', 'med et kæmpe smil', 'som en frø'];
+let state = 'menu', phase = 'dance', phaseT = 0, phaseLen = 0, round = 0, countdown = 0, lastTick = 0, holdT = 0, overAt = 0, last = performance.now(), poseTxt = '', snow = [], floats = [];
+const FREEZE = 3.2, GRACE = .7, LIMIT = .45, DANCE = .5;
+function startRound(){
+  twoMode = players[0].seen && players[1].seen;
+  players.forEach(p => { p.score = 0; p.meter = 0; p.out = false });
+  round = 0; state = 'countdown'; countdown = 3.99; lastTick = 4; floats = [];
+}
+function startDance(){ phase = 'dance'; phaseT = 0; phaseLen = 5 + Math.random()*7; round++; musicOn(); players.forEach(p => { p.out = false; p.shake = 0 }) }
+function startFreeze(){ phase = 'freeze'; phaseT = 0; phaseLen = FREEZE; musicOff(); sFreeze(); poseTxt = POSES[Math.floor(Math.random()*POSES.length)];
+  snow = Array.from({length:60}, () => ({x:Math.random()*W, y:-Math.random()*H, v:80+Math.random()*120, r:3+Math.random()*6})) }
+function endFreeze(){
+  for(const p of activePlayers()){
+    if(!p.out && p.seen){ p.score += 5; floatText(p.sh.x, p.sh.y - p.T*1.4, '+5 Frosset!', '#9ee8ff') }
+  }
+  players.some(p => !p.out) ? sOk() : 0;
+  if(round >= ROUNDS){ state = 'over'; overAt = performance.now(); holdT = 0; musicOff(); [784,659,523,784,1047].forEach((f,i)=>setTimeout(()=>beep(f,.2,'triangle',.2),i*140)) }
+  else startDance();
+}
+const activePlayers = () => players.filter((p,i) => i === 0 || twoMode);
+function floatText(x,y,t,col){ floats.push({x,y,t,col,life:1.4}) }
+addEventListener('keydown', e => { if(e.code === 'Space' && (state === 'lobby' || state === 'over')){ e.preventDefault(); startRound() } });
+cv.addEventListener('click', () => { if(state === 'lobby' || state === 'over') startRound() });
+
+/* ---------- tegning ---------- */
+function text(t,x,y,size,col='#fff',align='center'){
+  g.font=`800 ${size}px "Baloo 2",system-ui,sans-serif`; g.textAlign=align; g.textBaseline='middle';
+  g.lineWidth=size*.14; g.strokeStyle='#10294f'; g.lineJoin='round'; g.strokeText(t,x,y);
+  g.fillStyle=col; g.fillText(t,x,y);
+}
+const BONES = [[1,2],[1,3],[3,5],[2,4],[4,6],[1,7],[2,8],[7,8],[7,9],[9,11],[8,10],[10,12]];
+function drawBody(p, col, wob){
+  const pts = p.pts; if(!pts.length) return;
+  const ox = wob ? Math.sin(performance.now()/30)*10*S : 0;
+  g.save(); g.shadowColor = col; g.shadowBlur = 28*S; g.lineCap = 'round';
+  for(const [w, c] of [[18*S, col], [6*S, '#ffffffcc']]){
+    for(const [a,b] of BONES){ if(pts[a].v < .4 || pts[b].v < .4) continue;
+      g.beginPath(); g.moveTo(pts[a].x+ox,pts[a].y); g.lineTo(pts[b].x+ox,pts[b].y); g.lineWidth = w; g.strokeStyle = c; g.stroke() }
+    g.beginPath(); g.arc(pts[0].x+ox, pts[0].y, 40*S, 0, 7); g.lineWidth = w*.7; g.strokeStyle = c; g.stroke();
+    g.shadowBlur = 0;
+  }
+  g.restore();
+}
+function meter(x, y, w, h, v, col, label){
+  g.fillStyle = 'rgba(0,0,0,.35)'; g.beginPath(); g.roundRect(x,y,w,h,h/2); g.fill();
+  g.fillStyle = col; g.beginPath(); g.roundRect(x,y,Math.max(h, w*Math.min(1,v)),h,h/2); g.fill();
+  if(label) text(label, x + w/2, y - h*.9, h*1.1, '#fff');
+}
+
+function frame(now){
+  const dt = Math.min(.05, (now - last)/1000); last = now;
+  track(now);
+  const t = now/1000, anyone = players.some(p => p.seen), act = activePlayers();
+  const frozen = state === 'play' && phase === 'freeze';
+  g.clearRect(0,0,W,H); g.fillStyle = '#10294f'; g.fillRect(0,0,W,H);
+  if(!video.videoWidth) drawBG();
+  drawVideo(frozen ? 'rgba(120,200,255,.45)' : 'rgba(16,41,79,.5)');
+
+  if(state === 'lobby' || state === 'over'){
+    const ready = players.filter(p => p.seen);
+    if(ready.length && ready.every(p => p.handsUp) && (state === 'lobby' || performance.now() - overAt > 3000)) holdT += dt; else holdT = Math.max(0, holdT - dt*2);
+    if(holdT > 1.2){ holdT = 0; startRound() }
+  }
+  if(state === 'countdown'){
+    countdown -= dt; const n = Math.ceil(countdown);
+    if(n !== lastTick && n > 0){ lastTick = n; sTick() }
+    if(countdown <= 0){ state = 'play'; startDance() }
+  }
+  if(state === 'play'){
+    phaseT += dt;
+    if(phase === 'dance'){
+      for(const p of act){ if(!p.seen) continue;
+        const on = p.move > DANCE;
+        p.meter += on ? dt*Math.min(2.5, p.move)*.45 : 0;
+        if(p.meter >= 1){ p.meter -= 1; p.score += 1; floatText(p.sh.x, p.sh.y - p.T*1.3, '+1', p.c) }
+      }
+      if(phaseT >= phaseLen) startFreeze();
+    } else {
+      for(const p of act){ if(!p.seen || p.out) continue;
+        if(phaseT > GRACE){ p.shake = p.move > LIMIT ? p.shake + dt : Math.max(0, p.shake - dt*.5);
+          if(p.shake > .35){ p.out = true; sOut(); floatText(p.sh.x, p.sh.y - p.T*1.4, 'Du rørte dig!', '#ff4f9a') } }
+      }
+      if(phaseT >= phaseLen) endFreeze();
+    }
+  }
+
+  // rimfrost i kanterne når man fryser
+  if(frozen){ const fr = Math.min(1, phaseT*3), vg = g.createRadialGradient(W/2, H/2, Math.min(W,H)*.35, W/2, H/2, Math.max(W,H)*.7);
+    vg.addColorStop(0, 'rgba(200,240,255,0)'); vg.addColorStop(1, `rgba(220,248,255,${.75*fr})`); g.fillStyle = vg; g.fillRect(0,0,W,H) }
+  // snefnug når man fryser
+  if(frozen){ for(const f of snow){ f.y += f.v*dt; if(f.y > H) f.y = -10; g.fillStyle = '#ffffffcc'; g.beginPath(); g.arc(f.x + Math.sin(t*2+f.r)*10, f.y, f.r*S, 0, 7); g.fill() } }
+
+  for(const p of players){ if(!p.seen) continue;
+    const isAct = act.includes(p);
+    const col = frozen && isAct ? (p.out ? '#ff4f9a' : '#9ee8ff') : p.c;
+    drawBody(p, col, frozen && p.out);
+    if(state === 'play' && isAct){
+      const top = p.sh.y - p.T*1.05;
+      if(phase === 'dance') meter(p.sh.x - 90*S, top - 40*S, 180*S, 22*S, p.meter, p.c, '');
+      else if(!p.out && phaseT > GRACE) meter(p.sh.x - 90*S, top - 40*S, 180*S, 22*S, Math.min(1, p.move/(LIMIT*1.6)), p.move > LIMIT ? '#ff4f9a' : '#9ee8ff', '');
+    }
+  }
+  for(const f of floats){ f.y -= 70*dt; f.life -= dt; g.globalAlpha = Math.max(0,Math.min(1,f.life)); text(f.t,f.x,f.y,60*S,f.col) }
+  g.globalAlpha = 1; floats = floats.filter(f => f.life > 0);
+
+  if(state === 'play' || state === 'countdown' || state === 'over'){
+    if(twoMode){ text(players[0].score+'', 40*S, 70*S, 100*S, players[0].c, 'left'); text(players[1].score+'', W-40*S, 70*S, 100*S, players[1].c, 'right') }
+    else text(players[0].score+' point', 40*S, 70*S, 80*S, '#ffd23f', 'left');
+  }
+  if(state === 'play'){
+    text('Runde ' + round + ' af ' + ROUNDS, W/2, H - 95*S, 34*S, '#ffffffcc');
+    if(phase === 'dance'){
+      const pul = 1 + Math.sin(t*10)*.05;
+      text('DANS!', W/2, H*.14, 150*S*pul, '#ffd23f');
+      for(let i=0;i<5;i++){ const x = W*(.1 + i*.2), y = H*.3 + Math.sin(t*4 + i)*20*S; text('♪', x, y, 60*S, ['#ff4f9a','#3ec5ff','#ffd23f','#5cf2c5','#ff8a1f'][i]) }
+      if(act.some(p => p.seen && p.move < DANCE) && phaseT > 1.5) text('Ryst hele kroppen!', W/2, H*.27, 56*S, '#fff');
+    } else {
+      text('FRYS!', W/2, H*.15, 190*S, '#9ee8ff');
+      text(poseTxt, W/2, H*.29, 56*S, '#fff');
+      const left = Math.max(0, phaseLen - phaseT);
+      g.beginPath(); g.arc(W/2, H*.43, 50*S, -Math.PI/2, -Math.PI/2 + Math.PI*2*left/phaseLen); g.lineWidth = 16*S; g.strokeStyle = '#9ee8ff'; g.lineCap = 'round'; g.stroke();
+    }
+    if(!anyone) text('Jeg kan ikke se jer. Gå lidt tilbage.', W/2, H*.62, 56*S, '#fff');
+  }
+  if(state === 'countdown') text(Math.ceil(countdown)+'', W/2, H/2, 300*S, '#ffd23f');
+  if(state === 'lobby' || state === 'over'){
+    if(state === 'over'){
+      if(twoMode){ const a = players[0].score, b = players[1].score; text(a === b ? 'Uafgjort!' : (a > b ? 'Blå vinder!' : 'Orange vinder!'), W/2, H*.3, 150*S, a === b ? '#ffd23f' : (a > b ? players[0].c : players[1].c)) }
+      else text('Flot! ' + players[0].score + ' point', W/2, H*.3, 140*S, '#ffd23f');
+    } else text('Klar?', W/2, H*.3, 170*S, '#9ee8ff');
+    text(anyone ? 'Ræk begge hænder op over hovedet for at starte' : 'Gå et par skridt tilbage, så kameraet kan se jer', W/2, H*.52, 56*S, '#fff');
+    if(holdT > 0){ g.beginPath(); g.arc(W/2, H*.7, 70*S, -Math.PI/2, -Math.PI/2 + Math.PI*2*Math.min(1,holdT/1.2)); g.lineWidth = 22*S; g.strokeStyle = '#ffd23f'; g.lineCap='round'; g.stroke() }
+    text('(eller tryk på mellemrumstasten)', W/2, H*.86, 32*S, '#ffffffcc');
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

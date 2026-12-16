@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stjernefangeren</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap" rel="stylesheet">
+<style>
+:root{--sky:#1b1f5e;--pink:#ff4f9a;--yel:#ffd23f;--blue:#3ec5ff;--org:#ff8a1f}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--sky);color:#fff;font-family:"Baloo 2",system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+video{display:none}
+#ui{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.card{pointer-events:auto;text-align:center;background:rgba(27,31,94,.88);border:6px solid var(--yel);border-radius:40px;padding:4vh 5vw;max-width:90vw;box-shadow:0 2vh 0 rgba(0,0,0,.25)}
+h1{font-size:clamp(48px,9vw,140px);line-height:1;margin:0 0 2vh;color:var(--yel);text-shadow:0 .6vh 0 var(--pink)}
+p{font-size:clamp(22px,2.8vw,44px);line-height:1.25;margin:1vh 0}
+button{font:inherit;font-weight:800;font-size:clamp(26px,3.4vw,56px);color:var(--sky);background:var(--yel);border:0;border-radius:999px;padding:1.2vh 4vw;margin-top:3vh;cursor:pointer;box-shadow:0 .8vh 0 #c99a00}
+button:focus-visible{outline:6px solid var(--blue);outline-offset:6px}
+.small{font-size:clamp(16px,1.6vw,26px);opacity:.85}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted></video>
+<canvas id="c"></canvas>
+<div id="ui">
+  <div class="card" id="start">
+    <h1>Stjernefangeren</h1>
+    <p>Grib de faldende stjerner med hænderne.</p>
+    <p>Når der står <b style="color:var(--pink)">HOP!</b> skal I hoppe for ekstra point.</p>
+    <p class="small">Stil jer 2 til 3 meter fra skærmen, så hele kroppen kan ses. To spillere kan spille mod hinanden.</p>
+    <button id="go">Tænd kameraet</button>
+    <p class="small" id="msg"></p>
+  </div>
+</div>
+<script type="module">
+{
+const LIB = new URLSearchParams(location.search).get('lib') || 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
+const MODEL = new URLSearchParams(location.search).get('model') || 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task';
+const ROUND = 60;               // sekunder pr. runde
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const video = document.getElementById('cam');
+const startCard = document.getElementById('start'), msg = document.getElementById('msg'), goBtn = document.getElementById('go');
+let W = 0, H = 0, DPR = 1;
+function resize(){DPR = Math.min(2, devicePixelRatio||1); W = innerWidth; H = innerHeight; cv.width = W*DPR; cv.height = H*DPR; g.setTransform(DPR,0,0,DPR,0,0)}
+addEventListener('resize', resize); resize();
+
+/* ---------- billeder (Higgsfield) ---------- */
+const IMG = {};
+for(const n of ['bg-stjerne.jpg','star.png','apple.png','balloon.png','gem.png']){
+  const i = new Image(); i.onload = () => i.ok = true; i.src = '../assets/' + n; IMG[n.split('.')[0]] = i;
+}
+const ok = n => IMG[n] && IMG[n].ok;
+let trails = [];
+
+/* ---------- lyd ---------- */
+let ac = null;
+function beep(f, d=0.12, type='sine', vol=0.25, slide=0){
+  if(!ac) return; const t = ac.currentTime, o = ac.createOscillator(), v = ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t); if(slide) o.frequency.exponentialRampToValueAtTime(f*slide, t+d);
+  v.gain.setValueAtTime(vol, t); v.gain.exponentialRampToValueAtTime(0.001, t+d);
+  o.connect(v).connect(ac.destination); o.start(t); o.stop(t+d+0.02);
+}
+const sCatch = () => {beep(660,.08,'triangle'); setTimeout(()=>beep(990,.12,'triangle'),60)};
+const sBig = () => [523,659,784,1047].forEach((f,i)=>setTimeout(()=>beep(f,.14,'square',.15),i*70));
+const sHop = () => beep(300,.3,'sawtooth',.15,2.5);
+const sTick = () => beep(880,.1,'square',.12);
+
+/* ---------- spillere ---------- */
+const COLORS = [{c:'#3ec5ff',name:'Blå'},{c:'#ff8a1f',name:'Orange'}];
+const players = [0,1].map(i => ({score:0, seen:false, hands:[], head:null, base:null, jumpT:0, jumped:false, hopGot:false, pulse:0, ...COLORS[i]}));
+
+/* ---------- ting der falder ---------- */
+const KINDS = [
+  {k:'star', col:'#ffd23f', pts:1, r:46, w:6},
+  {k:'apple', col:'#ff4f5e', pts:1, r:42, w:4},
+  {k:'balloon', col:'#ff4f9a', pts:2, r:44, w:2},
+  {k:'gem', col:'#5cf2c5', pts:3, r:38, w:1},
+];
+const WSUM = KINDS.reduce((a,b)=>a+b.w,0);
+let items = [], bursts = [], floats = [];
+function pickKind(){let r = Math.random()*WSUM; for(const k of KINDS){if((r-=k.w)<0) return k} return KINDS[0]}
+function spawn(speed){
+  const k = pickKind(), s = Math.min(W,H)/900;
+  items.push({...k, r:k.r*s, x: W*(0.12+Math.random()*0.76), y:-60*s, vy:(110+Math.random()*60)*speed*s, rot:Math.random()*6, vr:(Math.random()-.5)*2, sway:Math.random()*6});
+}
+function burst(x,y,col,n=18){for(let i=0;i<n;i++){const a=Math.random()*Math.PI*2, v=150+Math.random()*350; bursts.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,life:1,col})}}
+function floatText(x,y,t,col){floats.push({x,y,t,col,life:1})}
+
+/* ---------- tegning ---------- */
+function star(x,y,r,rot){g.beginPath();for(let i=0;i<10;i++){const a=rot+i*Math.PI/5, rr=i%2?r*.45:r; g.lineTo(x+Math.cos(a)*rr,y+Math.sin(a)*rr)}g.closePath()}
+function drawItem(it){
+  const SPR = {star:'star', apple:'apple', balloon:'balloon', gem:'gem'}[it.k];
+  if(ok(SPR)){
+    const im = IMG[SPR], w = it.r*(it.k === 'balloon' ? 1.9 : 2.3), h = w*im.height/im.width;
+    g.save(); g.translate(it.x, it.y);
+    if(it.k === 'star') g.rotate(it.rot*.4); else if(it.k !== 'balloon') g.rotate(Math.sin(it.sway)*.15);
+    g.shadowColor = it.col; g.shadowBlur = it.r*.9;
+    g.drawImage(im, -w/2, it.k === 'balloon' ? -w*.55 : -h/2, w, h);
+    g.restore(); return;
+  }
+  g.save(); g.translate(it.x,it.y); g.lineWidth=Math.max(3,it.r*.12); g.strokeStyle='#1b1f5e';
+  if(it.k==='star'){star(0,0,it.r,it.rot); g.fillStyle=it.col; g.fill(); g.stroke(); g.fillStyle='#fff8'; star(-it.r*.1,-it.r*.15,it.r*.3,it.rot); g.fill()}
+  else if(it.k==='apple'){g.beginPath(); g.arc(0,0,it.r,0,7); g.fillStyle=it.col; g.fill(); g.stroke();
+    g.fillStyle='#53d16a'; g.beginPath(); g.ellipse(it.r*.35,-it.r*1.05,it.r*.35,it.r*.17,-.5,0,7); g.fill(); g.stroke();
+    g.fillStyle='#fff6'; g.beginPath(); g.arc(-it.r*.35,-it.r*.35,it.r*.22,0,7); g.fill()}
+  else if(it.k==='balloon'){g.beginPath(); g.moveTo(0,it.r); g.quadraticCurveTo(it.r*.2,it.r*1.6,-it.r*.1,it.r*2.1); g.stroke();
+    g.beginPath(); g.ellipse(0,0,it.r*.85,it.r,0,0,7); g.fillStyle=it.col; g.fill(); g.stroke();
+    g.fillStyle='#fff7'; g.beginPath(); g.ellipse(-it.r*.3,-it.r*.4,it.r*.15,it.r*.28,-.4,0,7); g.fill()}
+  else {g.rotate(it.rot*.3); g.beginPath(); g.moveTo(0,-it.r); g.lineTo(it.r*.9,-it.r*.2); g.lineTo(0,it.r); g.lineTo(-it.r*.9,-it.r*.2); g.closePath(); g.fillStyle=it.col; g.fill(); g.stroke();
+    g.beginPath(); g.moveTo(-it.r*.9,-it.r*.2); g.lineTo(it.r*.9,-it.r*.2); g.stroke()}
+  g.restore();
+}
+function text(t,x,y,size,col='#fff',align='center',stroke=true){
+  g.font=`800 ${size}px "Baloo 2",system-ui,sans-serif`; g.textAlign=align; g.textBaseline='middle';
+  if(stroke){g.lineWidth=size*.14; g.strokeStyle='#1b1f5e'; g.lineJoin='round'; g.strokeText(t,x,y)}
+  g.fillStyle=col; g.fillText(t,x,y);
+}
+
+/* ---------- kamera -> skærm ---------- */
+function mapPt(lm){
+  const vw = video.videoWidth||640, vh = video.videoHeight||480, s = Math.max(W/vw,H/vh), dw=vw*s, dh=vh*s;
+  return {x:(W-dw)/2 + (1-lm.x)*dw, y:(H-dh)/2 + lm.y*dh};
+}
+function drawVideo(){
+  const vw = video.videoWidth, vh = video.videoHeight; if(!vw) return;
+  const s = Math.max(W/vw,H/vh), dw=vw*s, dh=vh*s;
+  if(ok('bg-stjerne')){
+    const im = IMG['bg-stjerne'], k = Math.max(W/im.width, H/im.height);
+    g.drawImage(im, (W - im.width*k)/2, (H - im.height*k)/2, im.width*k, im.height*k);
+    g.globalAlpha = .5;
+  }
+  g.save(); g.translate(W,0); g.scale(-1,1); g.drawImage(video,(W-dw)/2,(H-dh)/2,dw,dh); g.restore();
+  g.globalAlpha = 1;
+  g.fillStyle = ok('bg-stjerne') ? 'rgba(27,31,94,.2)' : 'rgba(27,31,94,.45)'; g.fillRect(0,0,W,H);
+}
+
+/* ---------- MediaPipe ---------- */
+let landmarker = null, lastVT = -1;
+async function setup(){
+  goBtn.disabled = true; msg.textContent = 'Starter kameraet…';
+  try{ ac = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){}
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:'user'},audio:false});
+    video.srcObject = stream; await video.play();
+  }catch(e){ msg.textContent = 'Kameraet kunne ikke tændes. Tillad kamera i browseren og prøv igen.'; goBtn.disabled=false; return }
+  msg.textContent = 'Henter kropssporing (kan tage lidt tid første gang)…';
+  try{
+    const {PoseLandmarker, FilesetResolver} = await import(LIB + '/vision_bundle.mjs');
+    const files = await FilesetResolver.forVisionTasks(LIB + '/wasm');
+    const opts = d => ({baseOptions:{modelAssetPath:MODEL, delegate:d}, runningMode:'VIDEO', numPoses:2, minPoseDetectionConfidence:.5, minTrackingConfidence:.5});
+    try{ landmarker = await PoseLandmarker.createFromOptions(files, opts('GPU')) }
+    catch(e){ landmarker = await PoseLandmarker.createFromOptions(files, opts('CPU')) }
+  }catch(e){ console.error(e); msg.textContent = 'Kropssporingen kunne ikke hentes. Tjek internettet og prøv igen.'; goBtn.disabled=false; return }
+  startCard.classList.add('hidden'); state = 'lobby'; holdT = 0;
+}
+goBtn.addEventListener('click', setup);
+
+function track(now){
+  if(!landmarker || video.readyState < 2 || video.currentTime === lastVT) return;
+  lastVT = video.currentTime;
+  const res = landmarker.detectForVideo(video, now);
+  const poses = (res.landmarks||[]).filter(p => p[11].visibility > .4 || p[12].visibility > .4);
+  // spiller 0 = til venstre på skærmen, spiller 1 = til højre
+  const withX = poses.map(p => ({p, x: mapPt({x:(p[11].x+p[12].x)/2, y:0}).x})).sort((a,b)=>a.x-b.x);
+  players.forEach(pl => pl.seen = false);
+  if(withX.length === 1){ // én spiller: brug den nærmeste side, så farven bliver stabil
+    fill(players[twoMode && withX[0].x > W*.5 ? 1 : 0], withX[0].p);
+  } else withX.slice(0,2).forEach((o,i) => fill(players[i], o.p));
+}
+function fill(pl, p){
+  pl.seen = true;
+  pl.hands = [[15,19],[16,20]].map(([w,f]) => { const a = mapPt(p[w]), b = mapPt(p[f]); return {x:a.x+(b.x-a.x)*.8, y:a.y+(b.y-a.y)*.8, v:p[w].visibility} });
+  pl.head = mapPt(p[0]);
+  const sh = mapPt({x:(p[11].x+p[12].x)/2, y:(p[11].y+p[12].y)/2}), hip = mapPt({x:(p[23].x+p[24].x)/2, y:(p[23].y+p[24].y)/2});
+  pl.sh = sh; pl.hip = hip;
+  const torso = Math.max(40, Math.hypot(hip.x-sh.x, hip.y-sh.y));
+  // hop: skuldrene kommer tydeligt over deres normale højde
+  if(pl.base == null) pl.base = sh.y;
+  const up = pl.base - sh.y;
+  if(up > torso*.22){ if(!pl.jumped){ pl.jumped = true; pl.jumpT = 0.6 } }
+  else { pl.jumped = false; pl.base += (sh.y - pl.base) * .08 }
+  pl.handsUp = pl.hands.every(h => h.y < pl.head.y - torso*.15);
+}
+
+/* ---------- spillets gang ---------- */
+let overAt = 0, state = 'menu', t0 = 0, left = ROUND, spawnAcc = 0, hopNext = 10, hopLeft = 0, countdown = 0, holdT = 0, twoMode = false, lastTick = 0, last = performance.now();
+function startRound(){
+  players.forEach(p => {p.score = 0; p.hopGot = false});
+  twoMode = players[0].seen && players[1].seen;
+  items = []; bursts = []; floats = []; left = ROUND; spawnAcc = 0; hopNext = 8 + Math.random()*4; hopLeft = 0;
+  state = 'countdown'; countdown = 3.99; lastTick = 4;
+}
+addEventListener('keydown', e => { if(e.code==='Space' && (state==='lobby'||state==='over')){ e.preventDefault(); startRound() } });
+cv.addEventListener('click', () => { if(state==='lobby'||state==='over') startRound() });
+
+function frame(now){
+  const dt = Math.min(.05, (now - last)/1000); last = now;
+  track(now);
+  g.clearRect(0,0,W,H); g.fillStyle='#1b1f5e'; g.fillRect(0,0,W,H);
+  if(!video.videoWidth && ok('bg-stjerne')){ const im = IMG['bg-stjerne'], k = Math.max(W/im.width, H/im.height); g.drawImage(im, (W - im.width*k)/2, (H - im.height*k)/2, im.width*k, im.height*k) }
+  drawVideo();
+  const S = Math.min(W,H)/900, anyone = players.some(p => p.seen);
+
+  if(state === 'lobby' || state === 'over'){
+    const ready = players.filter(p => p.seen);
+    if(ready.length && ready.every(p => p.handsUp)) holdT += dt; else holdT = Math.max(0, holdT - dt*2);
+    if(state === 'over' && performance.now() - overAt < 3000) holdT = 0;
+    if(holdT > 1.2){ holdT = 0; startRound() }
+  }
+  if(state === 'countdown'){
+    countdown -= dt; const n = Math.ceil(countdown);
+    if(n !== lastTick && n > 0){ lastTick = n; sTick() }
+    if(countdown <= 0){ state = 'play'; beep(1320,.25,'square',.15) }
+  }
+  if(state === 'play'){
+    left -= dt;
+    const speed = 1 + (ROUND - left)/ROUND * 1.2;
+    spawnAcc += dt * (0.9 + (ROUND-left)/ROUND*1.6) * (twoMode ? 1.6 : 1);
+    while(spawnAcc > 1){ spawnAcc -= 1; spawn(speed) }
+    hopNext -= dt;
+    if(hopNext <= 0 && hopLeft <= 0){ hopLeft = 3; players.forEach(p => p.hopGot = false); sHop() }
+    if(hopLeft > 0){
+      hopLeft -= dt;
+      players.forEach(p => { if(p.seen && p.jumpT > 0 && !p.hopGot){ p.hopGot = true; p.score += 5; p.pulse = 1; sBig(); burst(p.sh.x, p.sh.y, p.c, 40); floatText(p.sh.x, p.sh.y - 80*S, '+5 HOP!', p.c) } });
+      if(hopLeft <= 0) hopNext = 9 + Math.random()*6;
+    }
+    for(const it of items){
+      it.y += it.vy*dt; it.rot += it.vr*dt; it.sway += dt*2; it.x += Math.sin(it.sway)*30*dt*S;
+      for(const p of players){ if(!p.seen || it.dead) continue;
+        for(const h of p.hands){ if(h.v < .3) continue;
+          if(Math.hypot(h.x-it.x, h.y-it.y) < it.r + 55*S){
+            it.dead = true; p.score += it.pts; p.pulse = 1; burst(it.x,it.y,it.col); floatText(it.x,it.y,'+'+it.pts,p.c);
+            it.pts > 1 ? sBig() : sCatch(); break;
+          }}}
+    }
+    items = items.filter(it => !it.dead && it.y < H + 120*S);
+    if(left <= 0){ state = 'over'; overAt = performance.now(); items = []; holdT = 0; [784,659,523,784,1047].forEach((f,i)=>setTimeout(()=>beep(f,.2,'triangle',.2),i*140)) }
+  }
+  players.forEach(p => { p.jumpT = Math.max(0, p.jumpT - dt); p.pulse = Math.max(0, p.pulse - dt*2) });
+
+  // ting
+  items.forEach(drawItem);
+  // partikler
+  for(const b of bursts){ b.x += b.vx*dt; b.y += b.vy*dt; b.vy += 600*dt; b.life -= dt*1.4;
+    g.globalAlpha = Math.max(0,b.life); g.fillStyle = b.col; star(b.x, b.y, 12*S*b.life+3, b.life*4); g.fill() }
+  g.globalAlpha = 1; bursts = bursts.filter(b => b.life > 0);
+  for(const f of floats){ f.y -= 90*dt; f.life -= dt*1.2; g.globalAlpha = Math.max(0,f.life); text(f.t,f.x,f.y,64*S,f.col) }
+  g.globalAlpha = 1; floats = floats.filter(f => f.life > 0);
+
+  // stjernestøv efter hænderne
+  for(const tr of trails){ tr.life -= dt*2; tr.y += 30*dt; g.globalAlpha = Math.max(0, tr.life); g.fillStyle = '#fff'; star(tr.x, tr.y, 7*S*tr.life + 2, tr.life*3); g.fill() }
+  g.globalAlpha = 1; trails = trails.filter(tr => tr.life > 0);
+  // hænder og hoveder
+  for(const p of players){ if(!p.seen) continue;
+    if(p.head){ g.beginPath(); g.arc(p.head.x,p.head.y,38*S,0,7); g.lineWidth=8*S; g.strokeStyle=p.c; g.stroke() }
+    for(const h of p.hands){ if(h.v < .3) continue;
+      if(Math.random() < .5) trails.push({x:h.x + (Math.random()-.5)*30*S, y:h.y + (Math.random()-.5)*30*S, life:1, col:p.c});
+      g.save(); g.shadowColor = p.c; g.shadowBlur = 30*S;
+      g.beginPath(); g.arc(h.x,h.y,(55+12*p.pulse)*S,0,7); g.fillStyle=p.c+'55'; g.fill(); g.lineWidth=10*S; g.strokeStyle=p.c; g.stroke();
+      g.beginPath(); g.arc(h.x,h.y,14*S,0,7); g.fillStyle='#fff'; g.fill(); g.restore() }
+    if(p.jumpT > 0 && p.sh) text('HOP', p.sh.x, p.sh.y - 30*S, 40*S, '#fff');
+  }
+
+  // top-bar: point og tid
+  const showTwo = state === 'menu' ? false : (twoMode || (players[0].seen && players[1].seen));
+  if(state !== 'menu'){
+    if(showTwo){ text(players[0].score+'', 40*S, 70*S, 110*S, players[0].c, 'left'); text(players[1].score+'', W-40*S, 70*S, 110*S, players[1].c, 'right') }
+    else text(players[0].score+' point', 40*S, 70*S, 90*S, '#ffd23f', 'left');
+    if(state === 'play') text(Math.ceil(left)+'', W/2, 70*S, 110*S, left < 10 ? '#ff4f9a' : '#fff');
+  }
+  if(state === 'play' && hopLeft > 0){ const pul = 1 + Math.sin(now/90)*.08; text('HOP!', W/2, H*.42, 260*S*pul, '#ff4f9a') }
+  if(state === 'countdown') text(Math.ceil(countdown)+'', W/2, H/2, 340*S, '#ffd23f');
+  if(state === 'lobby' || state === 'over'){
+    if(state === 'over'){
+      if(showTwo){ const a = players[0].score, b = players[1].score;
+        text(a === b ? 'Uafgjort!' : (a > b ? 'Blå vinder!' : 'Orange vinder!'), W/2, H*.3, 150*S, a === b ? '#ffd23f' : (a > b ? players[0].c : players[1].c)) }
+      else text('Flot! '+players[0].score+' point', W/2, H*.3, 140*S, '#ffd23f');
+    } else text('Klar?', W/2, H*.3, 170*S, '#ffd23f');
+    text(anyone ? 'Ræk begge hænder op over hovedet for at starte' : 'Gå et par skridt tilbage, så kameraet kan se jer', W/2, H*.52, 58*S, '#fff');
+    if(holdT > 0){ g.beginPath(); g.arc(W/2, H*.7, 70*S, -Math.PI/2, -Math.PI/2 + Math.PI*2*Math.min(1,holdT/1.2)); g.lineWidth = 22*S; g.strokeStyle = '#ffd23f'; g.lineCap='round'; g.stroke() }
+    text('(eller tryk på mellemrumstasten)', W/2, H*.86, 34*S, '#ffffffcc');
+  }
+  if(state === 'play' && !anyone) text('Jeg kan ikke se jer. Gå lidt tilbage.', W/2, H*.6, 60*S, '#fff');
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bevægelsesspil</title>
+<meta name="description" content="Fire spil hvor kroppen er controlleren. Webcam og kropssporing direkte i browseren.">
+<meta name="theme-color" content="#14103f">
+<link rel="icon" href="assets/star.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#14103f;--yel:#ffd23f;--pink:#ff4f9a;--blue:#3ec5ff;--org:#ff8a1f}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;color:#fff;font-family:"Baloo 2",system-ui,sans-serif;overflow:hidden;background:var(--ink)}
+/* levende baggrund */
+#sky{position:fixed;inset:0;background:radial-gradient(120% 90% at 20% 10%,#3a2a9e 0%,transparent 60%),radial-gradient(100% 80% at 85% 90%,#8a2a8f 0%,transparent 55%),linear-gradient(160deg,#16124a,#0d0b2e);overflow:hidden}
+.blob{position:absolute;border-radius:50%;filter:blur(60px);opacity:.55;animation:float 18s ease-in-out infinite alternate}
+.b1{width:40vw;height:40vw;left:-8vw;top:30vh;background:#ff4f9a}
+.b2{width:34vw;height:34vw;right:-6vw;top:-8vh;background:#3ec5ff;animation-duration:22s}
+.b3{width:28vw;height:28vw;left:40vw;bottom:-14vh;background:#ffd23f;opacity:.3;animation-duration:26s}
+@keyframes float{from{transform:translate(0,0) scale(1)}to{transform:translate(6vw,-5vh) scale(1.15)}}
+.tw{position:absolute;width:4px;height:4px;border-radius:50%;background:#fff;animation:tw 3s ease-in-out infinite}
+@keyframes tw{0%,100%{opacity:.15;transform:scale(.6)}50%{opacity:1;transform:scale(1.4)}}
+#bg{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);opacity:.14;mix-blend-mode:screen}
+#menu,#start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:3vh 3vw}
+h1{font-size:clamp(46px,7.5vw,120px);line-height:.95;margin:0 0 1vh;font-weight:800;letter-spacing:-.01em;
+  background:linear-gradient(180deg,#fff6b0 0%,#ffd23f 45%,#ff9a3c 100%);-webkit-background-clip:text;background-clip:text;color:transparent;
+  filter:drop-shadow(0 .5vh 0 #c2306f) drop-shadow(0 1.4vh 2vh rgba(0,0,0,.35))}
+.sub{font-size:clamp(18px,2.1vw,32px);margin:0 0 3.2vh;opacity:.92;text-align:center}
+#grid{display:grid;grid-template-columns:repeat(4,1fr);gap:2.4vw;width:min(94vw,1600px)}
+@media (max-aspect-ratio:4/3){#grid{grid-template-columns:repeat(2,1fr);width:min(90vw,900px)}}
+.tile{font:inherit;color:#fff;text-align:left;border:0;padding:0;border-radius:28px;cursor:pointer;position:relative;overflow:hidden;
+  background:#231c63;box-shadow:0 1.2vh 0 rgba(0,0,0,.28),0 2vh 4vh rgba(0,0,0,.35);transition:transform .18s cubic-bezier(.3,1.6,.5,1),box-shadow .18s;
+  animation:pop .6s cubic-bezier(.3,1.5,.5,1) both}
+.tile:nth-child(2){animation-delay:.07s}.tile:nth-child(3){animation-delay:.14s}.tile:nth-child(4){animation-delay:.21s}
+@keyframes pop{from{opacity:0;transform:translateY(4vh) scale(.92)}to{opacity:1;transform:none}}
+.tile:hover,.tile:focus-visible{transform:translateY(-1vh) scale(1.035);outline:none;box-shadow:0 0 0 6px #fff,0 0 4vh var(--glow),0 2vh 4vh rgba(0,0,0,.4)}
+.tile .art{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;transition:transform .4s}
+.tile:hover .art,.tile:focus-visible .art{transform:scale(1.07)}
+.tile .txt{padding:1.6vh 1.2vw 2.2vh;background:linear-gradient(180deg,var(--c1),var(--c2));position:relative}
+.tile .nm{font-weight:800;font-size:clamp(22px,2.3vw,40px);line-height:1.05}
+.tile .ds{font-size:clamp(14px,1.15vw,20px);line-height:1.2;opacity:.95;margin-top:.5vh;min-height:2.4em}
+.tile .nr{position:absolute;top:1.4vh;left:1vw;font-weight:800;font-size:clamp(18px,1.8vw,30px);background:rgba(255,255,255,.92);color:var(--ink);border-radius:999px;width:1.9em;height:1.9em;display:flex;align-items:center;justify-content:center;box-shadow:0 .4vh 0 rgba(0,0,0,.25)}
+.tile .pl{position:absolute;top:1.6vh;right:1vw;font-size:clamp(12px,1vw,18px);font-weight:700;background:rgba(20,16,63,.7);backdrop-filter:blur(4px);border-radius:999px;padding:.2em .8em}
+.big{font:inherit;font-weight:800;font-size:clamp(28px,3.4vw,58px);color:var(--ink);background:linear-gradient(180deg,#ffe680,#ffc21a);border:0;border-radius:999px;padding:1.3vh 4.2vw;margin-top:2vh;cursor:pointer;box-shadow:0 .8vh 0 #c48a00,0 2vh 4vh rgba(0,0,0,.3);transition:transform .15s}
+.big:hover{transform:scale(1.05)}
+.link{font:inherit;font-size:clamp(16px,1.5vw,24px);background:none;border:0;color:#fff;text-decoration:underline;margin-top:2vh;cursor:pointer;opacity:.85}
+.small{font-size:clamp(14px,1.3vw,22px);opacity:.8;text-align:center;max-width:80vw}
+.hero{display:flex;gap:1.4vw;margin:0 0 3vh}
+.hero img{width:clamp(90px,11vw,190px);aspect-ratio:1;object-fit:cover;border-radius:24px;border:4px solid rgba(255,255,255,.85);box-shadow:0 1vh 3vh rgba(0,0,0,.4);animation:bob 3s ease-in-out infinite}
+.hero img:nth-child(2){animation-delay:.4s}.hero img:nth-child(3){animation-delay:.8s}.hero img:nth-child(4){animation-delay:1.2s}
+@keyframes bob{0%,100%{transform:translateY(0) rotate(-2deg)}50%{transform:translateY(-1.2vh) rotate(2deg)}}
+#foot{margin-top:2.6vh;display:flex;gap:2vw;align-items:center;flex-wrap:wrap;justify-content:center}
+#game{position:fixed;inset:0;width:100%;height:100%;border:0;display:block;background:#000}
+#back{position:fixed;left:50%;bottom:1.2vh;transform:translateX(-50%);z-index:5;font:inherit;font-weight:800;font-size:clamp(14px,1.3vw,22px);color:#fff;background:rgba(0,0,0,.45);border:3px solid rgba(255,255,255,.7);border-radius:999px;padding:.3vh 1.4vw;cursor:pointer;opacity:.75}
+#back:hover{opacity:1}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<div id="sky"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div></div>
+<video id="bg" playsinline muted></video>
+<div id="start">
+  <h1>Bevægelsesspil</h1>
+  <p class="sub">Fire spil hvor kroppen er controlleren.</p>
+  <div class="hero">
+    <img src="assets/card-stjernefangeren.jpg" alt=""><img src="assets/card-raevespurten.jpg" alt=""><img src="assets/card-dragen.jpg" alt=""><img src="assets/card-frys.jpg" alt="">
+  </div>
+  <button class="big" id="camBtn">Tænd kameraet</button>
+  <button class="link" id="noCam">Spil uden kamera (tastatur)</button>
+  <p class="small" id="msg"></p>
+</div>
+<div id="menu" class="hidden">
+  <h1>Vælg et spil</h1>
+  <p class="sub">Klik på et spil, eller tryk på tallet.</p>
+  <div id="grid"></div>
+  <div id="foot">
+    <button class="link" id="fs">Fuld skærm (F)</button>
+    <span class="small">Tilbage til menuen: tryk M</span>
+  </div>
+</div>
+<button id="back" class="hidden">☰ Menu (M)</button>
+<script>
+const INFO = [
+  {id:'stjernefangeren', nm:'Stjernefangeren', ds:'Grib de faldende stjerner med hænderne, og hop når der står HOP.', pl:'1-2 spillere', c1:'#5b3bd6', c2:'#c2306f', glow:'#ff4f9a'},
+  {id:'raevespurten', nm:'Rævespurten', ds:'Løb med ræven: træd til siden, hop og duk dig.', pl:'1 spiller', c1:'#ff8a1f', c2:'#d8551a', glow:'#ffb347'},
+  {id:'dragen', nm:'Dragen Dunder', ds:'Bask med armene for at flyve, og saml guldmønter.', pl:'1-2 spillere', c1:'#1f8fd6', c2:'#1d6fb0', glow:'#3ec5ff'},
+  {id:'frys', nm:'Frys!', ds:'Dans vildt, og stå helt stille når musikken stopper.', pl:'1-2 spillere', c1:'#7a3bd6', c2:'#2b6fb5', glow:'#9ee8ff'},
+];
+const $ = id => document.getElementById(id);
+const HUB = window.HUB = {stream:null, menu: () => showMenu()};
+let frame = null;
+
+// stjerner der blinker i baggrunden
+for(let i = 0; i < 60; i++){
+  const s = document.createElement('div'); s.className = 'tw';
+  s.style.left = Math.random()*100 + 'vw'; s.style.top = Math.random()*100 + 'vh';
+  s.style.animationDelay = (Math.random()*3) + 's'; s.style.animationDuration = (2 + Math.random()*3) + 's';
+  $('sky').appendChild(s);
+}
+
+function play(i){
+  closeGame();
+  frame = document.createElement('iframe');
+  frame.id = 'game';
+  frame.allow = 'camera; microphone; autoplay; fullscreen';
+  frame.src = 'spil/' + INFO[i].id + '.html';
+  frame.addEventListener('load', () => {
+    try{
+      const w = frame.contentWindow;
+      if(HUB.stream && w.navigator.mediaDevices) w.navigator.mediaDevices.getUserMedia = () => Promise.resolve(HUB.stream);
+      w.addEventListener('keydown', e => {
+        if(e.key === 'm' || e.key === 'M'){ e.preventDefault(); showMenu() }
+        if(e.key === 'f' || e.key === 'F') HUB.fs();
+      });
+      const go = w.document.getElementById('go');
+      if(go && HUB.stream) go.click();
+      w.focus();
+    }catch(e){ console.warn(e) }
+  });
+  document.body.appendChild(frame);
+  $('menu').classList.add('hidden'); $('back').classList.remove('hidden');
+  $('bg').pause();
+}
+function closeGame(){ if(frame){ frame.remove(); frame = null } }
+function showMenu(){
+  closeGame(); $('back').classList.add('hidden'); $('start').classList.add('hidden'); $('menu').classList.remove('hidden');
+  if(HUB.stream) $('bg').play().catch(()=>{});
+  setTimeout(() => document.querySelector('.tile')?.focus(), 50);
+}
+HUB.fs = () => { if(document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(()=>{}) };
+
+INFO.forEach((g, i) => {
+  const b = document.createElement('button'); b.className = 'tile';
+  b.style.setProperty('--c1', g.c1); b.style.setProperty('--c2', g.c2); b.style.setProperty('--glow', g.glow);
+  b.innerHTML = `<img class="art" src="assets/card-${g.id}.jpg" alt=""><div class="nr">${i+1}</div><div class="pl">${g.pl}</div><div class="txt"><div class="nm">${g.nm}</div><div class="ds">${g.ds}</div></div>`;
+  b.onclick = () => play(i); $('grid').appendChild(b);
+});
+$('back').onclick = showMenu;
+$('fs').onclick = HUB.fs;
+addEventListener('keydown', e => {
+  if(!frame && !$('menu').classList.contains('hidden')){ const n = parseInt(e.key); if(n >= 1 && n <= INFO.length) play(n-1) }
+  if(e.key === 'f' || e.key === 'F') HUB.fs();
+  if((e.key === 'm' || e.key === 'M') && frame) showMenu();
+});
+$('camBtn').onclick = async () => {
+  $('camBtn').disabled = true; $('msg').textContent = 'Starter kameraet…';
+  try{
+    HUB.stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:'user'},audio:false});
+    $('bg').srcObject = HUB.stream;
+    showMenu();
+  }catch(e){ $('msg').textContent = 'Kameraet kunne ikke tændes. Tillad kameraet i browseren (ikonet i adresselinjen) og prøv igen.'; $('camBtn').disabled = false }
+};
+$('noCam').onclick = showMenu;
+</script>
+</body>
+</html>
