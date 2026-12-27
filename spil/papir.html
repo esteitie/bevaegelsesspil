@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Papirpiloten</title>
+<link rel="stylesheet" href="arena.css">
+</head>
+<body data-game="papir">
+<canvas id="scene"></canvas>
+<section id="lobby">
+  <article>
+    <div id="view"><canvas id="mirror" width="640" height="360" aria-label="Dit spejlbillede"></canvas></div>
+    <div id="guide">
+      <h1>Papirpiloten</h1>
+      <p id="rules"></p>
+      <div id="count" role="group" aria-label="Antal spillere"></div>
+      <div id="lineup"></div>
+      <p id="message" role="status"></p>
+      <button id="go">Tænd kamera</button>
+      <div id="meter" hidden><div></div></div>
+      <small id="return" hidden>Kryds armene foran brystet i 2 sekunder for at gå til menuen.</small>
+    </div>
+  </article>
+</section>
+<div id="exit" hidden>Tilbage til menuen<div></div></div>
+<script src="motion.js"></script>
+<script src="shared.js"></script>
+<script src="flight.js"></script>
+<script src="arena.js"></script>
+</body></html>
